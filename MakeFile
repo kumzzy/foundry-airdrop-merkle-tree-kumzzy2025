@@ -1,0 +1,216 @@
+# Include environment variables from .env file
+-include .env
+
+# Export all variables to sub-make processes
+.EXPORT_ALL_VARIABLES:
+
+# Default target
+.DEFAULT_GOAL := help
+
+# Phony targets (targets that don't represent files)
+.PHONY: all test clean deploy fund help install snapshot format anvil build lint deploy-generateInput deploy-MakeMerkle get-message sign split-signature claim-script claim balance zk-get-message zk-claim transfer zk-balance create-token create-airdrop
+
+# Network arguments for deployment
+NETWORK_ARGS := --rpc-url $(BASE_SEPOLIA_RPC_URL) --account $(ACCOUNT_NAME) --broadcast
+
+###################
+# Help & Default  #
+###################
+
+help:
+	@echo "Usage:"
+	@echo "  make [target]"
+	@echo ""
+	@echo "Targets:"
+	@echo "  all                  - Clean, remove, install, update and build"
+	@echo "  install              - Install dependencies"
+	@echo "  build                - Build the project"
+	@echo "  test                 - Run tests"
+	@echo "  deploy               - Deploy MerkleAirdrop contract"
+	@echo "  create-token         - Deploy KumzzyToken contract"
+	@echo "  create-airdrop       - Deploy MerkleAirdrop with constructor args"
+	@echo "  fund                 - Mint tokens to default address"
+	@echo "  claim                - Claim airdrop tokens"
+
+###################
+# Build & Setup   #
+###################
+
+all: clean remove install update build
+
+# Clean the repo
+clean:
+	@forge clean
+
+# Remove modules
+remove:
+	@rm -rf .gitmodules && rm -rf .git/modules/* && rm -rf lib && touch .gitmodules && git add . && git commit -m "modules"
+
+# Install dependencies
+install:
+	@forge install
+
+# Update Dependencies
+update:
+	@forge update
+
+# Build the project
+build:
+	@forge build
+
+# Build for zkSync
+zkbuild:
+	@forge build --zksync
+
+# Run tests
+test:
+	@forge test
+
+# Create snapshot
+snapshot:
+	@forge snapshot
+
+# Format code
+format:
+	@forge fmt
+
+###################
+# Local Networks  #
+###################
+
+# Start Anvil local node
+anvil:
+	@anvil -m 'test test test test test test test test test test test junk' --steps-tracing --block-time 1
+
+# Start zkSync local node
+zk-anvil:
+	@npx zksync-cli dev start
+
+###################
+# Script Deployment#
+###################
+
+# Generate input for merkle tree
+deploy-generateInput:
+	@forge script script/GenerateInput.s.sol:GenerateInput
+
+# Create merkle tree and get root, leaf and proofs
+deploy-MakeMerkle:
+	@forge script script/MakeMerkle.s.sol:MakeMerkleAirdrop
+
+# Deploy MerkleAirdrop contract
+deploy:
+	@forge script script/DeployMerkleAirdrop.s.sol:DeployMerkleAirdrop $(NETWORK_ARGS)
+
+###################
+# Contract Creation#
+###################
+
+# Create KumzzyToken contract
+create-token:
+	@echo "Deploying KumzzyToken..."
+	@forge create src/KumzzyToken.sol:KumzzyToken \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL) \
+		--account $(ACCOUNT_NAME) \
+		--broadcast
+	@echo "Don't forget to save the TOKEN_ADDRESS to your .env file!"
+
+# Create MerkleAirdrop contract with constructor arguments
+create-airdrop:
+	@echo "Deploying MerkleAirdrop with root: $(MERKLE_ROOT) and token: $(TOKEN_ADDRESS)"
+	@forge create src/MerkleAirdrop.sol:MerkleAirdrop \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL) \
+		--account $(ACCOUNT_NAME) \
+		--constructor-args $(MERKLE_ROOT) $(TOKEN_ADDRESS) \
+		--broadcast
+	@echo "Don't forget to save the AIRDROP_ADDRESS to your .env file!"
+
+###################
+# Signatures      #
+###################
+
+# Get message hash for signing
+get-message:
+	@echo "Getting message hash..."
+	@cast call $(TOKEN_ADDRESS) "getMessageHash(address,uint256)" $(DEFAULT_ADDRESS) $(AIRDROP_AMOUNT) --rpc-url $(BASE_SEPOLIA_RPC_URL)
+	@echo "Save the output as MESSAGE in your .env file"
+
+# Sign message
+sign:
+	@echo "Signing message..."
+	@cast wallet sign --no-hash $(MESSAGE) --account $(ACCOUNT_NAME)
+	@echo "Save the signature for splitting"
+
+# Split signature into v, r, s
+split-signature:
+	@forge script script/SplitSignature.s.sol:SplitSignature
+
+###################
+# Claiming        #
+###################
+
+# Claim airdrop using script
+claim-script:
+	@forge script script/Interact.s.sol:ClaimAirdrop \
+		--sender $(DEFAULT_ADDRESS) \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL) \
+		--account $(ACCOUNT_NAME) \
+		--broadcast
+
+# Claim airdrop using cast send
+claim:
+	@cast send $(AIRDROP_ADDRESS) \
+		"claimAirdrop(address,uint256,bytes32[],uint8,bytes32,bytes32)" \
+		$(SENDER_ADDRESS) $(AIRDROP_AMOUNT) "[$(PROOF_HASH)]" $(V) $(R) $(S) \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL) \
+		--account $(ACCOUNT_TWO)
+
+###################
+# Token Operations#
+###################
+
+# Mint tokens to default address
+fund:
+	@cast send $(TOKEN_ADDRESS) \
+		"mint(address,uint256)" \
+		$(DEFAULT_ADDRESS) 100000000000000000000 \
+		--account $(ACCOUNT_NAME) \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL)
+
+# Transfer tokens to airdrop contract
+transfer:
+	@cast send $(TOKEN_ADDRESS) \
+		"transfer(address,uint256)" \
+		$(AIRDROP_ADDRESS) 100000000000000000000 \
+		--account $(ACCOUNT_NAME) \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL)
+
+# Check balance
+balance:
+	@cast --to-dec $(shell cast call $(TOKEN_ADDRESS) "balanceOf(address)" $(DEFAULT_ANVIL_ADDRESS) --rpc-url $(BASE_SEPOLIA_RPC_URL))
+
+###################
+# zkSync Operations#
+###################
+
+# Get message hash on zkSync
+zk-get-message:
+	@cast call $(AIRDROP_ADDRESS) \
+		"getMessageHash(address,uint256)" \
+		$(DEFAULT_ANVIL_ADDRESS) $(AIRDROP_AMOUNT) \
+		--rpc-url http://127.0.0.1:8011
+
+# Claim on zkSync
+zk-claim:
+	@cast send $(AIRDROP_ADDRESS) \
+		"claim(address,uint256,bytes32[],uint8,bytes32,bytes32)" \
+		$(DEFAULT_ANVIL_ADDRESS) $(AIRDROP_AMOUNT) "[$(PROOF_1),$(PROOF_2)]" $(V) $(R) $(S) \
+		--private-key $(DEFAULT_ZKSYNC_LOCAL_KEY) \
+		--rpc-url http://127.0.0.1:8011
+
+# Check zkSync balance
+zk-balance:
+	@cast call $(TOKEN_ADDRESS) \
+		"balanceOf(address)" \
+		$(DEFAULT_ADDRESS) \
+		--rpc-url $(BASE_SEPOLIA_RPC_URL)
